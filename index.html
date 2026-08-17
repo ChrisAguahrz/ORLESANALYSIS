@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ORLEANALYSIS - Election Mapping Suite</title>
+  <!-- D3.js and TopoJSON/GeoJSON handling -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+  <style>
+    :root {
+      --bg-primary: #0f172a;
+      --bg-secondary: #1e293b;
+      --panel-bg: #1e293b;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0284c7;
+      --border: #334155;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background-color: var(--bg-primary); color: var(--text-main); display: flex; height: 100vh; overflow: hidden; }
+
+    /* Sidebar Layout */
+    .sidebar {
+      width: 420px;
+      background-color: var(--bg-secondary);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      z-index: 10;
+    }
+    .header { padding: 16px; border-bottom: 1px solid var(--border); background: #0f172a; }
+    .header h1 { font-size: 1.25rem; font-weight: 700; color: var(--accent); letter-spacing: 0.05em; }
+    
+    .controls-container { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+    
+    .section-title {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    .card {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+    }
+
+    label { display: block; font-size: 0.8rem; margin-bottom: 4px; color: var(--text-muted); }
+    input[type="text"], select, textarea {
+      width: 100%;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      color: #fff;
+      padding: 8px;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      margin-bottom: 8px;
+    }
+    textarea { height: 70px; resize: vertical; font-family: monospace; }
+
+    .btn {
+      background: var(--accent);
+      color: #0f172a;
+      font-weight: 600;
+      border: none;
+      padding: 8px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      width: 100%;
+      font-size: 0.85rem;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: var(--accent-hover); color: #fff; }
+    .btn-secondary { background: #334155; color: #fff; margin-top: 4px; }
+    .btn-secondary:hover { background: #475569; }
+
+    /* Table Editor */
+    .table-container { overflow-x: auto; max-height: 180px; margin-top: 8px; border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left; }
+    th, td { padding: 6px 8px; border: 1px solid var(--border); }
+    th { background: #1e293b; position: sticky; top: 0; }
+    td[contenteditable="true"] { background: #0f172a; }
+
+    /* Map Workspace */
+    .workspace { flex: 1; display: flex; flex-direction: column; position: relative; background: #0b0f19; }
+    .toolbar {
+      padding: 10px 20px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .viewport {
+      flex: 1;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      cursor: grab;
+    }
+    .viewport:active { cursor: grabbing; }
+
+    /* Export Canvas & SVG Container */
+    #export-container {
+      background: #ffffff;
+      width: 1000px;
+      height: 1000px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+      position: absolute;
+      transform-origin: center center;
+    }
+
+    svg { width: 100%; height: 100%; display: block; }
+
+    /* Dynamic SVG Map Styling */
+    .region { stroke: #ffffff; stroke-width: 0.75px; transition: fill 0.2s; }
+    .region:hover { stroke: #000; stroke-width: 1.5px; }
+    .region-greyed { fill: #e2e8f0 !important; stroke: #cbd5e1; }
+    
+    .map-title { font-family: sans-serif; font-weight: bold; fill: #1e293b; font-size: 20px; }
+    .map-footnote { font-family: sans-serif; fill: #64748b; font-size: 11px; }
+
+    .magnify-box { fill: #ffffff; stroke: #000000; stroke-width: 1.5px; }
+    .magnify-line { stroke: #000000; stroke-dasharray: 2,2; stroke-width: 1px; }
+
+    .party-label { font-size: 11px; font-weight: bold; font-family: sans-serif; }
+    .range-label { font-size: 9px; font-family: sans-serif; fill: #333; }
+  </style>
+</head>
+<body>
+
+  <!-- LEFT CONTROL SIDEBAR -->
+  <div class="sidebar">
+    <div class="header">
+      <h1>ORLEANALYSIS</h1>
+    </div>
+    
+    <div class="controls-container">
+      
+      <!-- Session Storage & GeoJSON Upload -->
+      <div class="card">
+        <div class="section-title">1. Map & Session Data</div>
+        <label>Select Saved Map/Election</label>
+        <select id="saved-elections" onchange="loadSavedSession()">
+          <option value="">-- Default / New Session --</option>
+        </select>
+        
+        <label>Upload GeoJSON Boundary Map</label>
+        <input type="file" id="geojson-file" accept=".geojson,.json" onchange="handleGeoJSONUpload(event)">
+      </div>
+
+      <!-- Data Input Spreadsheet -->
+      <div class="card">
+        <div class="section-title">2. Election Data Input</div>
+        <label>Paste Tab-Separated Data (County NDP IDP NCP)</label>
+        <textarea id="paste-input" placeholder="Nairobi&#9;55&#9;25&#9;20&#010;Mombasa&#9;30&#9;60&#9;10"></textarea>
+        <button class="btn" onclick="processPastedData()">Parse Data to Table</button>
+
+        <div class="table-container">
+          <table id="data-table">
+            <thead>
+              <tr>
+                <th>Region</th>
+                <th>NDP</th>
+                <th>IDP</th>
+                <th>NCP</th>
+              </tr>
+            </thead>
+            <tbody id="data-tbody">
+              <!-- Dynamic Rows -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Display Options & Legends -->
+      <div class="card">
+        <div class="section-title">3. Display & Colors</div>
+        
+        <label>Data Calculation Mode</label>
+        <select id="calc-mode" onchange="renderMap()">
+          <option value="percent">Percentage Share (%)</option>
+          <option value="raw">Raw Population / Votes</option>
+        </select>
+
+        <label>Custom Ranges (Comma Separated)</label>
+        <input type="text" id="custom-ranges" value="0, 40, 50, 60, 70, 80, 100" onchange="renderMap()">
+
+        <div style="display: flex; gap: 8px;">
+          <div>
+            <label>NDP</label>
+            <input type="color" id="color-ndp" value="#0045A0" onchange="renderMap()">
+          </div>
+          <div>
+            <label>IDP</label>
+            <input type="color" id="color-idp" value="#006837" onchange="renderMap()">
+          </div>
+          <div>
+            <label>NCP</label>
+            <input type="color" id="color-ncp" value="#FE5F04" onchange="renderMap()">
+          </div>
+        </div>
+      </div>
+
+      <!-- Map Annotations -->
+      <div class="card">
+        <div class="section-title">4. Map Text & Layout</div>
+        <label>Map Title</label>
+        <input type="text" id="map-title-input" value="2026 General Election Results" oninput="renderMap()">
+        
+        <label>Footnote / Source</label>
+        <input type="text" id="map-footnote-input" value="Source: Official Election Commission Data" oninput="renderMap()">
+
+        <label>Region Crop Option</label>
+        <select id="crop-option" onchange="renderMap()">
+          <option value="full">Show Full Map</option>
+          <option value="crop">Hide Regions Without Data</option>
+        </select>
+
+        <button class="btn btn-secondary" onclick="addMagnifyBox()">+ Add Inset Magnifier Box (Max 5)</button>
+        <button class="btn btn-secondary" onclick="clearMagnifiers()">Reset Inset Boxes</button>
+      </div>
+
+      <!-- Save & Export -->
+      <div class="card">
+        <button class="btn" style="background:#22c55e;" onclick="saveSession()">Save Session to LocalStorage</button>
+        <button class="btn" style="background:#eab308; margin-top:8px;" onclick="export4KImage()">Export 4K High-Res PNG</button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- RIGHT MAP VIEWPORT -->
+  <div class="workspace">
+    <div class="toolbar">
+      <span style="font-size: 0.9rem; color: var(--text-muted);">Preview Canvas (1000x1000 SVG)</span>
+      <div>
+        <button class="btn btn-secondary" onclick="resetZoom()">Reset Canvas Zoom</button>
+      </div>
+    </div>
+
+    <div class="viewport" id="viewport">
+      <div id="export-container">
+        <svg id="map-svg" viewBox="0 0 1000 1000"></svg>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // System State Variables
+    let geojsonData = null;
+    let parsedData = [];
+    let partyColors = {
+      NDP: '#0045A0',
+      IDP: '#006837',
+      NCP: '#FE5F04'
+    };
+    let magnifiers = [];
+
+    // Default Sample Kenya GeoJSON Fallback
+    const DEFAULT_MAP_KEY = "ORLE_GEOJSON_MAP";
+    const SESSIONS_KEY = "ORLE_SESSIONS";
+
+    // --- INITIALIZATION ---
+    window.onload = function() {
+      loadSavedMapFromStorage();
+      updateSavedSessionsDropdown();
+      setupPanZoom();
+      
+      // Load sample default tabular data
+      document.getElementById('paste-input').value = 
+        "Nairobi\t55\t25\t20\nMombasa\t30\t60\t10\nKisumu\t85\t10\t5\nNakuru\t45\t45\t10";
+      processPastedData();
+    };
+
+    // --- GEOJSON & STORAGE HANDLERS ---
+    function handleGeoJSONUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          geojsonData = JSON.parse(e.target.result);
+          localStorage.setItem(DEFAULT_MAP_KEY, JSON.stringify(geojsonData));
+          renderMap();
+        } catch(err) {
+          alert("Invalid GeoJSON file format.");
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function loadSavedMapFromStorage() {
+      const stored = localStorage.getItem(DEFAULT_MAP_KEY);
+      if (stored) {
+        try { geojsonData = JSON.parse(stored); } catch(e){}
+      }
+    }
+
+    function saveSession() {
+      const name = prompt("Enter a name for this election session:", document.getElementById('map-title-input').value);
+      if (!name) return;
+
+      const sessions = JSON.parse(localStorage.getItem(SESSIONS_KEY) || "{}");
+      sessions[name] = {
+        parsedData,
+        title: document.getElementById('map-title-input').value,
+        footnote: document.getElementById('map-footnote-input').value,
+        ranges: document.getElementById('custom-ranges').value,
+        colors: {
+          NDP: document.getElementById('color-ndp').value,
+          IDP: document.getElementById('color-idp').value,
+          NCP: document.getElementById('color-ncp').value
+        }
+      };
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+      updateSavedSessionsDropdown();
+      alert("Session saved successfully!");
+    }
+
+    function updateSavedSessionsDropdown() {
+      const dropdown = document.getElementById('saved-elections');
+      dropdown.innerHTML = '<option value="">-- Default / New Session --</option>';
+      const sessions = JSON.parse(localStorage.getItem(SESSIONS_KEY) || "{}");
+      for (let key in sessions) {
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.innerText = key;
+        dropdown.appendChild(opt);
+      }
+    }
+
+    function loadSavedSession() {
+      const key = document.getElementById('saved-elections').value;
+      if (!key) return;
+      const sessions = JSON.parse(localStorage.getItem(SESSIONS_KEY) || "{}");
+      const session = sessions[key];
+      if (!session) return;
+
+      parsedData = session.parsedData;
+      document.getElementById('map-title-input').value = session.title;
+      document.getElementById('map-footnote-input').value = session.footnote;
+      document.getElementById('custom-ranges').value = session.ranges;
+      
+      document.getElementById('color-ndp').value = session.colors.NDP;
+      document.getElementById('color-idp').value = session.colors.IDP;
+      document.getElementById('color-ncp').value = session.colors.NCP;
+
+      renderTable();
+      renderMap();
+    }
+
+    // --- SPREADSHEET & DATA PROCESSING ---
+    function processPastedData() {
+      const rawText = document.getElementById('paste-input').value.trim();
+      if (!rawText) return;
+
+      parsedData = [];
+      const lines = rawText.split('\n');
+      lines.forEach(line => {
+        const parts = line.split('\t');
+        if (parts.length >= 4) {
+          parsedData.push({
+            region: parts[0].trim(),
+            NDP: parseFloat(parts[1]) || 0,
+            IDP: parseFloat(parts[2]) || 0,
+            NCP: parseFloat(parts[3]) || 0
+          });
+        }
+      });
+      renderTable();
+      renderMap();
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById('data-tbody');
+      tbody.innerHTML = '';
+      parsedData.forEach((row, index) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td contenteditable="true" onblur="updateRowData(${index}, 'region', this.innerText)">${row.region}</td>
+          <td contenteditable="true" onblur="updateRowData(${index}, 'NDP', this.innerText)">${row.NDP}</td>
+          <td contenteditable="true" onblur="updateRowData(${index}, 'IDP', this.innerText)">${row.IDP}</td>
+          <td contenteditable="true" onblur="updateRowData(${index}, 'NCP', this.innerText)">${row.NCP}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function updateRowData(index, field, value) {
+      if (field === 'region') {
+        parsedData[index].region = value.trim();
+      } else {
+        parsedData[index][field] = parseFloat(value) || 0;
+      }
+      renderMap();
+    }
+
+    // --- COLOR INTENSITY SCALE GENERATOR ---
+    function getColorShade(hexColor, value, minVal, maxVal) {
+      const intensity = (value - minVal) / (maxVal - minVal || 1);
+      const c = d3.hsl(hexColor);
+      // Adjust lightness based on winning percentage intensity
+      c.l = d3.scaleLinear().domain([0, 1]).range([0.85, 0.3])(intensity);
+      return c.toString();
+    }
+
+    // --- MAP RENDER ENGINE ---
+    function renderMap() {
+      const svg = d3.select("#map-svg");
+      svg.selectAll("*").remove(); // Clear previous drawing
+
+      // Sync color inputs
+      partyColors.NDP = document.getElementById('color-ndp').value;
+      partyColors.IDP = document.getElementById('color-idp').value;
+      partyColors.NCP = document.getElementById('color-ncp').value;
+
+      // Add Titles
+      const titleText = document.getElementById('map-title-input').value;
+      if (titleText) {
+        svg.append("text")
+          .attr("x", 40)
+          .attr("y", 50)
+          .attr("class", "map-title")
+          .text(titleText);
+      }
+
+      // Add Footnote
+      const footnoteText = document.getElementById('map-footnote-input').value;
+      if (footnoteText) {
+        svg.append("text")
+          .attr("x", 40)
+          .attr("y", 960)
+          .attr("class", "map-footnote")
+          .text(footnoteText);
+      }
+
+      if (!geojsonData) {
+        svg.append("text")
+          .attr("x", 500)
+          .attr("y", 500)
+          .attr("text-anchor", "middle")
+          .attr("fill", "#64748b")
+          .text("Please upload a GeoJSON map file to render boundaries.");
+        return;
+      }
+
+      // Setup D3 Map Projection
+      const hideUnmatched = document.getElementById('crop-option').value === 'crop';
+      let features = geojsonData.features;
+
+      if (hideUnmatched) {
+        features = features.filter(f => {
+          const name = f.properties.name || f.properties.COUNTY || f.properties.ADM1_EN;
+          return parsedData.some(d => d.region.toLowerCase() === (name || '').toLowerCase());
+        });
+      }
+
+      const projection = d3.geoMercator().fitExtent([[60, 80], [940, 800]], { type: "FeatureCollection", features: features });
+      const pathGenerator = d3.geoPath().projection(projection);
+
+      // Data lookup dictionary
+      const dataMap = {};
+      parsedData.forEach(d => {
+        const total = d.NDP + d.IDP + d.NCP;
+        const isPercent = document.getElementById('calc-mode').value === 'percent';
+        
+        let pNDP = isPercent ? d.NDP : (total ? (d.NDP / total) * 100 : 0);
+        let pIDP = isPercent ? d.IDP : (total ? (d.IDP / total) * 100 : 0);
+        let pNCP = isPercent ? d.NCP : (total ? (d.NCP / total) * 100 : 0);
+
+        let winner = 'NDP';
+        let maxVal = pNDP;
+        if (pIDP > maxVal) { winner = 'IDP'; maxVal = pIDP; }
+        if (pNCP > maxVal) { winner = 'NCP'; maxVal = pNCP; }
+
+        dataMap[d.region.toLowerCase()] = {
+          winner,
+          val: maxVal,
+          raw: d
+        };
+      });
+
+      // Render Map Polygons
+      const mapGroup = svg.append("g");
+      mapGroup.selectAll("path")
+        .data(features)
+        .enter()
+        .append("path")
+        .attr("d", pathGenerator)
+        .attr("class", d => {
+          const name = d.properties.name || d.properties.COUNTY || d.properties.ADM1_EN || '';
+          return dataMap[name.toLowerCase()] ? "region" : "region region-greyed";
+        })
+        .attr("fill", d => {
+          const name = d.properties.name || d.properties.COUNTY || d.properties.ADM1_EN || '';
+          const match = dataMap[name.toLowerCase()];
+          if (!match) return "#e2e8f0";
+          return getColorShade(partyColors[match.winner], match.val, 30, 100);
+        });
+
+      // Draw Legend Table Structure (Horizontal stacked format)
+      renderLegend(svg);
+
+      // Draw Magnifier Boxes
+      renderMagnifiers(svg, pathGenerator, features);
+    }
+
+    // --- HORIZONTAL WIKIPEDIA STYLE LEGEND ---
+    function renderLegend(svg) {
+      const legendGroup = svg.append("g").attr("transform", "translate(40, 830)");
+      const ranges = document.getElementById('custom-ranges').value.split(',').map(r => r.trim() + '%');
+      
+      const parties = [
+        { name: 'NDP', color: partyColors.NDP },
+        { name: 'IDP', color: partyColors.IDP },
+        { name: 'NCP', color: partyColors.NCP }
+      ];
+
+      const boxWidth = 35;
+      const boxHeight = 18;
+
+      parties.forEach((party, pIdx) => {
+        const yOffset = pIdx * (boxHeight + 2);
+        
+        // Party Label Box
+        legendGroup.append("rect")
+          .attr("x", 0)
+          .attr("y", yOffset)
+          .attr("width", 60)
+          .attr("height", boxHeight)
+          .attr("fill", party.color);
+
+        legendGroup.append("text")
+          .attr("x", 30)
+          .attr("y", yOffset + 13)
+          .attr("text-anchor", "middle")
+          .attr("fill", "#ffffff")
+          .attr("class", "party-label")
+          .text(party.name);
+
+        // Gradient Intensity Blocks
+        ranges.forEach((range, rIdx) => {
+          const shade = getColorShade(party.color, (rIdx / ranges.length) * 100, 0, 100);
+          const xPos = 65 + (rIdx * boxWidth);
+
+          legendGroup.append("rect")
+            .attr("x", xPos)
+            .attr("y", yOffset)
+            .attr("width", boxWidth - 1)
+            .attr("height", boxHeight)
+            .attr("fill", shade);
+
+          // Range labels below bottom row
+          if (pIdx === parties.length - 1) {
+            legendGroup.append("text")
+              .attr("x", xPos + (boxWidth / 2))
+              .attr("y", yOffset + boxHeight + 12)
+              .attr("text-anchor", "middle")
+              .attr("class", "range-label")
+              .text(range);
+          }
+        });
+      });
+    }
+
+    // --- MAGNIFIER INSET BOX SYSTEM ---
+    function addMagnifyBox() {
+      if (magnifiers.length >= 5) {
+        alert("Maximum 5 magnification boxes allowed.");
+        return;
+      }
+      const regionName = prompt("Enter region name to magnify:");
+      if (!regionName) return;
+
+      magnifiers.push({
+        region: regionName,
+        x: 750,
+        y: 100 + (magnifiers.length * 130)
+      });
+      renderMap();
+    }
+
+    function clearMagnifiers() {
+      magnifiers = [];
+      renderMap();
+    }
+
+    function renderMagnifiers(svg, pathGenerator, features) {
+      magnifiers.forEach((mag, idx) => {
+        const feature = features.find(f => {
+          const name = f.properties.name || f.properties.COUNTY || f.properties.ADM1_EN || '';
+          return name.toLowerCase() === mag.region.toLowerCase();
+        });
+
+        if (!feature) return;
+
+        const centroid = pathGenerator.centroid(feature);
+        const boxSize = 100;
+
+        // Draw Narrow Pointing Line
+        svg.append("line")
+          .attr("x1", centroid[0])
+          .attr("y1", centroid[1])
+          .attr("x2", mag.x)
+          .attr("y2", mag.y + (boxSize / 2))
+          .attr("class", "magnify-line");
+
+        // Outer Square
+        svg.append("rect")
+          .attr("x", mag.x)
+          .attr("y", mag.y)
+          .attr("width", boxSize)
+          .attr("height", boxSize)
+          .attr("class", "magnify-box");
+
+        // Magnified Region Label & Details inside square
+        svg.append("text")
+          .attr("x", mag.x + 50)
+          .attr("y", mag.y + 30)
+          .attr("text-anchor", "middle")
+          .attr("font-size", "12px")
+          .attr("font-weight", "bold")
+          .text(mag.region);
+
+        svg.append("text")
+          .attr("x", mag.x + 50)
+          .attr("y", mag.y + 60)
+          .attr("text-anchor", "middle")
+          .attr("font-size", "10px")
+          .attr("fill", "#0284c7")
+          .text("Magnified View");
+      });
+    }
+
+    // --- INTERACTIVE PAN / ZOOM ---
+    function setupPanZoom() {
+      const container = document.getElementById('export-container');
+      const viewport = document.getElementById('viewport');
+      let scale = 1, pannedX = 0, pannedY = 0, isDragging = false, startX = 0, startY = 0;
+
+      viewport.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        scale += e.deltaY * -0.001;
+        scale = Math.min(Math.max(0.4, scale), 4);
+        updateTransform();
+      });
+
+      viewport.addEventListener('mousedown', (e) => {
+        isDragging = true;
+        startX = e.clientX - pannedX;
+        startY = e.clientY - pannedY;
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!isDragging) return;
+        pannedX = e.clientX - startX;
+        pannedY = e.clientY - startY;
+        updateTransform();
+      });
+
+      window.addEventListener('mouseup', () => isDragging = false);
+
+      window.resetZoom = function() {
+        scale = 1; pannedX = 0; pannedY = 0;
+        updateTransform();
+      };
+
+      function updateTransform() {
+        container.style.transform = `translate(${pannedX}px, ${pannedY}px) scale(${scale})`;
+      }
+    }
+
+    // --- HIGH-RESOLUTION 4K IMAGE EXPORT ---
+    function export4KImage() {
+      const svgElement = document.getElementById('map-svg');
+      const xml = new XMLSerializer().serializeToString(svgElement);
+      const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+      const URL = window.URL || window.webkitURL || window;
+      const blobURL = URL.createObjectURL(svgBlob);
+
+      const image = new Image();
+      image.onload = function() {
+        const canvas = document.createElement('canvas');
+        // Render at 4000x4000 pixels for crisp 4K output
+        canvas.width = 4000;
+        canvas.height = 4000;
+        const context = canvas.getContext('2d');
+        
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, 4000, 4000);
+
+        const png = canvas.toDataURL('image/png');
+        const downloadLink = document.createElement('a');
+        downloadLink.href = png;
+        downloadLink.download = 'ORLEANALYSIS_4K_Election_Map.png';
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        document.body.removeChild(downloadLink);
+      };
+      image.src = blobURL;
+    }
+  </script>
+</body>
+</html>
